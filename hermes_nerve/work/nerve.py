@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from collections import Counter
 from dataclasses import dataclass, asdict
 from typing import Any
@@ -130,11 +131,34 @@ def budget_forecast_state(supervisor, identity: RunIdentity) -> dict[str, Any]:
     return _latest_payload(supervisor, identity, "nerve_budget_forecast")
 
 
+def _orchestrator_grant_tokens() -> int:
+    """Extra tokens granted by an orchestrator decision for THIS process only.
+
+    The kanban dispatcher stamps ``HERMES_NERVE_TOKEN_GRANT`` on the single worker run it
+    re-admitted after a valid ``hermes kanban decide --grant N`` (rail block [174]). The
+    grant is process-scoped, so it cannot leak into another run, and the dispatcher has
+    already bounded it (1 <= N <= contract base, cumulative grants <= base). Malformed
+    values fail closed to 0: no grant is better than an unbounded one.
+    """
+    raw = (os.environ.get("HERMES_NERVE_TOKEN_GRANT") or "").strip()
+    if not raw:
+        return 0
+    try:
+        value = int(raw, 10)
+    except (TypeError, ValueError):
+        return 0
+    return value if value > 0 else 0
+
+
 def effective_token_target(supervisor, identity: RunIdentity) -> tuple[int, int, int, int]:
     contract = supervisor._contract_for_identity(identity, allow_stale=True)
     base = max(1, int(contract.allocated_tokens))
     ext = budget_extension_state(supervisor, identity)
     extra = max(0, int(ext.get("extension_tokens") or 0))
+    granted = _orchestrator_grant_tokens()
+    if granted:
+        # Total extension stays capped at the contract base, so the ceiling is 2x base.
+        extra = min(base, extra + granted)
     round_no = max(0, int(ext.get("extension_round") or (1 if extra else 0)))
     return base + extra, base, extra, round_no
 
